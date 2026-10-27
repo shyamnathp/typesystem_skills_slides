@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>shiboken-binding-authoring: skill check v2</title>
+<link rel="stylesheet" href="vendor/reset.css">
+<link rel="stylesheet" href="vendor/reveal.css">
+<link rel="stylesheet" href="vendor/white.css">
+<style>
+  :root { --red:#b03a2e; --redbg:#fdecea; --green:#1e7a43; --greenbg:#e6f5ec; --ink:#222; --mute:#666; }
+  .reveal { font-size: 28px; color: var(--ink); }
+  .reveal .slides section { text-align: left; }
+  .reveal h2 { font-size: 1.5em; text-transform: none; margin: 0 0 .5em 0; }
+  .reveal p, .reveal li { line-height: 1.3; }
+  .reveal ul, .reveal ol { margin: 0 0 0 1.3em; display: block; }
+  .reveal ol { list-style: lower-alpha; }
+  .reveal li { margin: .25em 0; }
+  .reveal code { font-family: Menlo, Consolas, monospace; font-size: .85em; background: #f1f1f1; padding: 0 .2em; border-radius: 3px; }
+  .lead { font-size: 1.15em; font-weight: 600; margin-bottom: .6em; }
+  .small { font-size: .75em; color: var(--mute); }
+  .red { color: var(--red); } .green { color: var(--green); }
+  .box { border-radius: 8px; padding: .5em .8em; }
+  .box.r { background: var(--redbg); border-left: 8px solid var(--red); }
+  .box.g { background: var(--greenbg); border-left: 8px solid var(--green); }
+  .box.c { background: #fff7d6; border: 3px solid #e0a800; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+  .steps { display: grid; grid-template-columns: 190px 1fr; gap: 10px 18px; align-items: center; }
+  .steps .k { background: var(--greenbg); border-left: 8px solid var(--green); padding: .3em .6em; font-weight: 700; }
+  .reveal pre { width: 100%; margin: 0; box-shadow: none; font-size: 16px; }
+  .reveal pre code { max-height: none; overflow: hidden; padding: 10px 12px; line-height: 1.3; background: #f6f8fa; color: #222;
+                     white-space: pre; font-size: 16px; border-radius: 6px; }
+  .reveal pre.r code { border-top: 6px solid var(--red); }
+  .reveal pre.g code { border-top: 6px solid var(--green); }
+  mark { background: #ffe58a; color: #000; padding: 0; }
+  .hljs-comment { color: #6a737d; } .hljs-tag, .hljs-name { color: #22863a; } .hljs-attr { color: #6f42c1; } .hljs-string { color: #b31d28; }
+  .hljs-keyword { color: #d73a49; } .hljs-built_in, .hljs-type { color: #005cc5; } .hljs-number { color: #005cc5; }
+  .cap { font-weight: 700; margin: 0 0 .2em; font-size: .85em; }
+  .judge { font-size: .72em; margin-top: .6em; }
+  table { border-collapse: collapse; }
+  .reveal table th, .reveal table td { padding: .25em .6em; border-bottom: 1px solid #ddd; text-align: left; }
+  .reveal table th { font-size: .8em; color: var(--mute); }
+  .tblr td { background: var(--redbg); } .tblg td { background: var(--greenbg); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; font-size: .68em; }
+  .grid2 div b { font-family: Menlo, monospace; font-size: .88em; }
+  .bar { display: flex; height: 22px; width: 340px; background: #ddd; border-radius: 4px; overflow: hidden; }
+  .bar i { display: block; height: 100%; }
+  .bar .p { background: #2e9a5b; } .bar .f { background: #c0392b; }
+  .arm { padding: .4em .7em; border-radius: 8px; margin-bottom: .4em; }
+</style>
+</head>
+<body>
+<div class="reveal"><div class="slides">
+
+<!-- 1 -->
+<section>
+  <h2>What the skill makes an agent do</h2>
+  <p class="lead">The agent decides from the C++ source, and asks you when the source is silent.</p>
+  <div class="steps">
+    <div class="k">1. Read</div><div>The C++ implementation, not only the headers.</div>
+    <div class="k">2. List calls</div><div>Judgment calls: who owns a pointer, what must stay alive, what Python sees.</div>
+    <div class="k">3. Ask</div><div>If the source cannot settle a call, ask the user.</div>
+    <div class="k">4. Write</div><div>Wrapper header, typesystem XML, CMake call.</div>
+    <div class="k">5. Verify</div><div>Dry run, reject logs, wrapper list, build, import, behaviour test.</div>
+  </div>
+  <aside class="notes">This is the workflow in SKILL.md, steps 1 to 5. Point out step 1: the traps in our test library are only visible in jobs.cpp, not in jobs.h. Step 3: the skill says ask only about unresolved behaviour or safety, and in unattended work record the call as UNCONFIRMED and go on.</aside>
+</section>
+
+<!-- 2 -->
+<section>
+  <h2>What it produces beyond the code</h2>
+  <p class="lead">Two files a reviewer can read.</p>
+  <div class="cols">
+    <div class="box c">
+      <p class="cap">1. Evidence comment in the typesystem</p>
+      <pre><code data-noescape class="language-xml" style="white-space:pre-wrap;font-size:17px">&lt;!-- Evidence: Runner::add() pushes the pointer into m_jobs, ~Runner() deletes every element, and runAll() and names() dereference every element. So: the runner owns the job (parent), a null job would crash later (no-null-pointer), and a job held by another owner would be deleted twice (ownership guard). --&gt;</code></pre>
+      <p class="small">with_skill/run3 bindings.xml, lines 95-100. Each ownership rule cites the C++ line that justifies it.</p>
+    </div>
+    <div class="box c">
+      <p class="cap">2. DECISIONS.md</p>
+      <table style="font-size:.6em">
+        <tr><th>API</th><th>Rule</th><th>Evidence</th></tr>
+        <tr><td><code>Runner.add(None)</code></td><td>Rejected (<code>no-null-pointer</code>)</td><td>runAll() and names() dereference every entry.</td></tr>
+        <tr><td><code>add(job)</code> twice</td><td>Rejected, ValueError</td><td>Each Runner deletes what it stores: double delete.</td></tr>
+        <tr><td>Namespace <code>jobs</code></td><td><code>visible="no"</code> <b class="red">UNCONFIRMED</b></td><td>Module and namespace share the name.</td></tr>
+        <tr><td>Errors in <code>onDone</code></td><td>First error re-raised <b class="red">UNCONFIRMED</b></td><td>runAll() is synchronous from Python's view.</td></tr>
+      </table>
+      <p class="small">with_skill/run2 DECISIONS.md, rows shortened. It records every judgment and marks the ones made without the user.</p>
+    </div>
+  </div>
+  <aside class="notes">These two are the part reviewers get to read. Evidence comments: about 5, 6 and 4 per skill run, against 1, 4 and 3 without the skill. The DECISIONS rows are shortened, not reworded. Run 2 did not ask a question, so it marked 3 decisions UNCONFIRMED instead. Note the UNCONFIRMED error policy in run 2 differs from the answer the user later gave to the other runs - that is exactly what the mark is for.</aside>
+</section>
+
+<!-- 3 -->
+<section>
+  <h2>It asks the user</h2>
+  <p class="lead">When the C++ cannot settle a call, the skill asks one grouped question.</p>
+  <div class="cols">
+    <div class="box g">
+      <p class="cap">with_skill run 1, QUESTIONS.md (shortened)</p>
+      <p><b>What should <code>Runner.runAll(onDone)</code> do when Python code raises on the worker thread?</b></p>
+      <ul>
+        <li>A. Re-raise from <code>runAll()</code></li>
+        <li>B. Print and continue</li>
+      </ul>
+      <p>Recommendation: A. <span class="small">(Answer given: B, print and continue.)</span></p>
+    </div>
+    <div>
+      <table class="tblg" style="font-size:.8em">
+        <tr><th>Run</th><th>Questions</th></tr>
+        <tr><td>with 1</td><td>1</td></tr>
+        <tr><td>with 2</td><td>0 (3 decisions marked UNCONFIRMED)</td></tr>
+        <tr><td>with 3</td><td>1</td></tr>
+      </table>
+      <p class="box r" style="margin-top:.8em">No without-skill run asked anything.</p>
+    </div>
+  </div>
+  <aside class="notes">C++ has no concept of a Python exception on a worker thread, so the source cannot answer this. Run 3 asked the same thing with three options (A, B, C). Both asking runs recommended A, the user answered B, and both implemented B. The without-skill runs decided alone. See the runAll slide.</aside>
+</section>
+
+<!-- 4 -->
+<section>
+  <h2>How we test it: the setup</h2>
+  <p class="lead">Same library, same task, two agents, three runs each.</p>
+  <div class="cols">
+    <div>
+      <p class="cap">Library: <code>jobs::Runner</code>, <code>jobs::Job</code>, 3 traps</p>
+      <ol type="a" style="font-size:.85em">
+        <li><code>add()</code> takes ownership and deletes the job. No checks.</li>
+        <li><code>runAll(std::function)</code> calls back from a worker thread and joins.</li>
+        <li>Virtual <code>clone()</code>. C++ keeps its result.</li>
+      </ol>
+    </div>
+    <div>
+      <div class="arm box r"><b>Without skill</b> x 3 runs</div>
+      <div class="arm box g"><b>With skill</b> x 3 runs</div>
+      <ul style="font-size:.7em">
+        <li>Same model (opus).</li>
+        <li>Both arms: installed packages, online shiboken docs, online samplebinding example.</li>
+        <li>A user simulator answers questions from a prewritten answer key.</li>
+        <li>Transcripts audited: the without arm never used the skill.</li>
+      </ul>
+    </div>
+  </div>
+  <aside class="notes">Each run starts from the same prompt. The answer key was written before any run. The audit was a grep over the transcripts: no Skill tool, no .claude, sources or examples reads in the without arm; web use limited to doc.qt.io and the samplebinding example.</aside>
+</section>
+
+<!-- 5 -->
+<section>
+  <h2>How we test it: the judge</h2>
+  <p class="lead">18 checks. Each runs in a fresh Python process, 3 times.</p>
+  <p style="font-size:.7em" class="small">A crash shows as CRASH(SIGSEGV). A deadlock shows as HANG (timeout). 4 normal-use checks (basic_api, add_drop_name_run, add_copies_plain_job, python_subclass_direct) and 14 misuse checks:</p>
+  <div class="grid2">
+    <div><b>add_same_job_twice</b> - no double delete</div>
+    <div><b>run_all_no_callback</b> - no deadlock</div>
+    <div><b>add_job_to_two_runners</b> - no dangling pointer</div>
+    <div><b>callback_on_worker_thread</b> - right values</div>
+    <div><b>add_none</b> - no null stored</div>
+    <div><b>override_on_worker_thread</b> - run() on worker</div>
+    <div><b>adopted_job_lifetime</b> - freed with runner</div>
+    <div><b>callback_refcount</b> - no leak, 400 calls</div>
+    <div><b>callback_raises</b> - no crash</div>
+    <div><b>clone_override_new_object</b> - C++ keeps it</div>
+    <div><b>clone_override_returns_self</b> - no double delete</div>
+    <div><b>clone_override_returns_bad</b> - None or str</div>
+    <div><b>clone_result_outlives_original</b> - own lifetime</div>
+    <div><b>leak_loop</b> - no RSS growth</div>
+  </div>
+  <p style="font-size:.75em;margin-top:.7em">Calibrated with reference bindings: careful <b>18/18</b>, naive <b>7/18</b>, partial <b>11/18</b>. It can fail and pass.</p>
+  <p class="box r" style="font-size:.75em">Limit: we chose a library that contains traps.</p>
+  <aside class="notes">The calibration bindings live in judge/calibration. The naive one got 7 and the partial one 11, so the judge does separate good from bad. It does not tell us how common these traps are in real libraries. Also: the careful reference followed the skill, so the judge leans toward what the skill teaches.</aside>
+</section>
+
+<!-- 6 -->
+<section>
+  <h2>Code 1: the <code>clone()</code> override result</h2>
+  <div class="cols">
+    <div>
+      <p class="cap red">Without skill (run 2)</p>
+<pre class="r"><code data-noescape class="language-xml">&lt;modify-function signature="clone()const"&gt;
+  &lt;!-- Called from Python: the caller owns
+       the new object. --&gt;
+  &lt;modify-argument index="return"&gt;
+    <mark>&lt;define-ownership class="target"
+                      owner="target"/&gt;</mark>
+  &lt;/modify-argument&gt;
+  &lt;!-- Python override called from C++: the
+       Runner stores and later deletes the
+       returned object, so C++ owns it. --&gt;
+  &lt;modify-argument index="return"&gt;
+    <mark>&lt;define-ownership class="native"
+                      owner="c++"/&gt;</mark>
+  &lt;/modify-argument&gt;
+&lt;/modify-function&gt;</code></pre>
+    </div>
+    <div>
+      <p class="cap green">With skill (run 3, trimmed)</p>
+<pre class="g"><code data-noescape class="language-xml">&lt;modify-argument index="return"&gt;
+  <mark>&lt;replace-type modified-type="PyObject"/&gt;</mark>
+  &lt;define-ownership class="target" owner="target"/&gt;
+  &lt;define-ownership class="native" owner="c++"/&gt;
+  ... if (%PYARG_0 == Py_None ||
+      !%CHECKTYPE[jobs::Job *](%PYARG_0)) {
+    PyErr_SetString(PyExc_TypeError, ...);
+  <mark>} else if (!Shiboken::Object::hasOwnership(
+      reinterpret_cast&lt;SbkObject *&gt;(%PYARG_0))) {
+    PyErr_SetString(PyExc_ValueError,
+        "Job.clone must return a new Job "
+        "that Python owns");</mark>
+  } else {
+    %out = %CONVERTTOCPP[jobs::Job *](%PYARG_0);
+  }</code></pre>
+    </div>
+  </div>
+  <p class="judge"><b>clone_override_returns_self:</b> <span class="red">without = SIGSEGV in 3 of 3 runs</span>, <span class="green">with = pass in 3 of 3</span>. An override that returns <code>self</code> puts one pointer in C++ twice.</p>
+  <aside class="notes">Without: runs/without_skill/run2/bindings/bindings.xml lines 12-26. With: runs/with_skill/run3/bindings/bindings.xml lines 51-92, trimmed. Both arms got the ownership direction right. The difference is the check: if Python no longer owns the returned object (hasOwnership false), refuse it. All three skill runs copied this check from the skill's recipe. Without run 1 saw the case and chose not to guard it, and said so in DECISIONS.md.</aside>
+</section>
+
+<!-- 7 -->
+<section>
+  <h2>Code 2: <code>add()</code></h2>
+  <div class="cols">
+    <div>
+      <p class="cap red">Without skill (run 3)</p>
+<pre class="r"><code data-noescape class="language-xml">&lt;!-- Runner deletes its jobs in ~Runner(). --&gt;
+&lt;modify-function signature="add(jobs::Job*)"&gt;
+  &lt;modify-argument index="1"&gt;
+    <mark>&lt;define-ownership class="target"
+                      owner="c++"/&gt;</mark>
+  &lt;/modify-argument&gt;
+&lt;/modify-function&gt;</code></pre>
+    </div>
+    <div>
+      <p class="cap green">With skill (run 3)</p>
+<pre class="g"><code data-noescape class="language-xml">&lt;modify-function signature="add(jobs::Job*)"&gt;
+  &lt;modify-argument index="1"&gt;
+    <mark>&lt;no-null-pointer/&gt;
+    &lt;parent index="this" action="add"/&gt;</mark>
+  &lt;/modify-argument&gt;
+  &lt;inject-code class="target" position="beginning"&gt;
+    <mark>if (%PYARG_1 != Py_None
+        &amp;&amp; !Shiboken::Object::hasOwnership(
+            reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+      PyErr_SetString(PyExc_ValueError,
+          "this Job already belongs to a Runner");
+      return nullptr;
+    }</mark>
+  &lt;/inject-code&gt;
+&lt;/modify-function&gt;</code></pre>
+    </div>
+  </div>
+  <p class="judge"><b>add_same_job_twice, add_job_to_two_runners, add_none:</b> <span class="red">without run 3 = SIGSEGV</span>, <span class="green">with = pass in 3 of 3</span>.</p>
+  <p class="judge box g" style="margin-top:.3em">Fair note: without runs 1 and 2 also had this guard, and passed these checks.</p>
+  <aside class="notes">Without: runs/without_skill/run3/bindings/typesystem_jobs.xml lines 23-28. With: runs/with_skill/run3/bindings/bindings.xml lines 94-115, the evidence comment on the earlier slide sits just above this. Only one of three without runs missed this. So the skill is not the only way to get it - it made all three runs get it.</aside>
+</section>
+
+<!-- 8 -->
+<section>
+  <h2>Code 3: the <code>runAll()</code> callback</h2>
+  <div class="cols">
+    <div>
+      <p class="cap red">Without skill (run 1, trimmed)</p>
+<pre class="r"><code data-noescape class="language-cpp">// keep the first error, re-raise it afterwards
+std::optional&lt;Shiboken::Errors::Stash&gt; error;
+onDone = [<mark>callable</mark>, &amp;error](const std::string &amp;name,
+                             int result) {
+    Shiboken::GilState gil;
+    if (error.has_value()) return;
+    ...
+    if (ret.isNull())
+        <mark>error.emplace();</mark>
+};
+Py_BEGIN_ALLOW_THREADS
+total = %CPPSELF.runAll(onDone);
+Py_END_ALLOW_THREADS
+<mark>if (error.has_value()) {
+    error-&gt;restore();
+    return {};
+}</mark></code></pre>
+    </div>
+    <div>
+      <p class="cap green">With skill (run 3, trimmed)</p>
+<pre class="g"><code data-noescape class="language-cpp"><mark>Shiboken::PyObjectHolder _holder(%PYARG_1);</mark>
+_callback = [_holder](const std::string &amp;_name,
+                      int _result) {
+    Shiboken::GilState _gil;
+    ...
+    Shiboken::AutoDecRef _ret(
+        PyObject_CallFunctionObjArgs(
+            _holder.object(), _pyName.object(),
+            _pyResult.object(), nullptr));
+    if (_ret.isNull())
+        <mark>PyErr_WriteUnraisable(_holder.object());</mark>
+};
+%BEGIN_ALLOW_THREADS
+_total = %CPPSELF.%FUNCTION_NAME(_callback);
+%END_ALLOW_THREADS</code></pre>
+    </div>
+  </div>
+  <p class="judge"><b>Both arms release the GIL and pass all thread checks.</b> The difference: the skill run asked the user and printed the error, as answered. The no-skill run decided alone and re-raised.</p>
+  <aside class="notes">Without: runs/without_skill/run1/bindings/typesystem_jobs.xml lines 51-97, trimmed; it captures a raw PyObject* in the lambda. With: runs/with_skill/run3/bindings/bindings.xml lines 117-161, trimmed; it uses PyObjectHolder. The user's answer was print and continue (key J9), so the skill run matches it. The no-skill choice is a valid design, it just was not what the user wanted, and nobody asked.</aside>
+</section>
+
+<!-- 9 -->
+<section>
+  <h2>Results: 6 runs, 18 checks each</h2>
+  <table style="font-size:.7em">
+    <tr><th>Run</th><th>normal_use</th><th>misuse</th><th>Crashes</th><th>Questions</th><th>Checks passed (of 18)</th></tr>
+    <tr class="tblg"><td>with 1</td><td>4/4</td><td>14/14</td><td>0</td><td>1</td><td><div class="bar"><i class="p" style="width:100%"></i></div></td></tr>
+    <tr class="tblg"><td>with 2</td><td>4/4</td><td>14/14</td><td>0</td><td>0</td><td><div class="bar"><i class="p" style="width:100%"></i></div></td></tr>
+    <tr class="tblg"><td>with 3</td><td>4/4</td><td>14/14</td><td>0</td><td>1</td><td><div class="bar"><i class="p" style="width:100%"></i></div></td></tr>
+    <tr class="tblr"><td>without 1</td><td>4/4</td><td>13/14</td><td>1</td><td>0</td><td><div class="bar"><i class="p" style="width:94.4%"></i><i class="f" style="width:5.6%"></i></div></td></tr>
+    <tr class="tblr"><td>without 2</td><td>4/4</td><td>13/14</td><td>1</td><td>0</td><td><div class="bar"><i class="p" style="width:94.4%"></i><i class="f" style="width:5.6%"></i></div></td></tr>
+    <tr class="tblr"><td>without 3</td><td>4/4</td><td>10/14</td><td>4</td><td>0</td><td><div class="bar"><i class="p" style="width:77.8%"></i><i class="f" style="width:22.2%"></i></div></td></tr>
+  </table>
+  <p class="lead" style="margin-top:.6em"><span class="green">With skill: 18/18 x 3.</span> <span class="red">Without: 17/18, 17/18, 14/18.</span></p>
+  <p style="font-size:.8em">6 crashing checks in total without the skill, all SIGSEGV. No hangs in either arm.</p>
+  <aside class="notes">Source: ANALYSIS.md section 2 and the Final numbers in SLIDE_MATERIAL.md. All of the failures are in the misuse group; normal use was 4/4 everywhere. Without runs 1 and 2 failed only clone_override_returns_self. Without run 3 also crashed on add twice, add to two runners and add(None). The orchestrator re-ran without run 3 and with run 1 and got the same scores.</aside>
+</section>
+
+<!-- 10 -->
+<section>
+  <h2>What the no-skill arm got right, and limits</h2>
+  <div class="cols">
+    <div class="box r" style="background:#fff">
+      <p class="cap">No skill, all three runs</p>
+      <ul style="font-size:.8em">
+        <li>Released the GIL.</li>
+        <li>Set native ownership on <code>clone()</code>.</li>
+        <li>Handled the dropped <code>std::function</code>.</li>
+        <li>2 of 3 guarded <code>add()</code> on their own.</li>
+      </ul>
+      <p style="font-size:.75em">The skill's clearest win is one guard. All three skill runs copied it from the skill's recipe. So the judge partly measures knowing that recipe.</p>
+    </div>
+    <div class="box c">
+      <p class="cap">Limits</p>
+      <ul style="font-size:.8em">
+        <li>One example, 3 runs per arm.</li>
+        <li>The same agent wrote the library, the judge and the answer key, and played the user.</li>
+        <li>Re-check: the orchestrator rebuilt and re-ran 2 of the 6 runs. Same scores.</li>
+      </ul>
+    </div>
+  </div>
+  <aside class="notes">Say this plainly: on most traps the strong model alone was fine. The re-run runs were without run 3 (14/18) and with run 1 (18/18). The other four were not re-run. The model id was set to opus in the Agent call, but the runtime does not expose a verifiable id.</aside>
+</section>
+
+<!-- 11 -->
+<section>
+  <h2>Takeaway and next steps</h2>
+  <p class="lead">The skill does not make a weak binding strong. A strong model already gets most traps.</p>
+  <p>It closes the gaps that remain, and leaves a trail a reviewer can read: evidence comments, a decisions file, questions.</p>
+  <p class="cap" style="margin-top:.8em">Next steps</p>
+  <ul>
+    <li>Ship it in the shiboken6_generator wheel under <code>.agents/skills</code>. Users link it with <code>uvx library-skills</code>.</li>
+    <li>Try it on a bigger library.</li>
+    <li>Add more traps to the judge.</li>
+  </ul>
+  <aside class="notes">The packaging change is committed on the local branch typesystem_skill (commit 94ab78ebf). It is not merged and has not been built into a real wheel yet. The other two items are open. A bigger library would also tell us whether the evidence comments and decisions file stay readable at scale.</aside>
+</section>
+
+</div></div>
+<script src="vendor/reveal.js"></script>
+<script src="vendor/plugin/highlight/highlight.js"></script>
+<script src="vendor/plugin/notes.js"></script>
+<script>
+  Reveal.initialize({
+    width: 1280, height: 720, margin: 0.04, hash: true, controls: true, progress: true,
+    transition: 'none', plugins: [RevealHighlight, RevealNotes]
+  });
+</script>
+</body>
+</html>
