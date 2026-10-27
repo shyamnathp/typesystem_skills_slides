@@ -1,0 +1,144 @@
+<?xml version="1.0"?>
+<typesystem package="jobs">
+    <!-- Hidden so the classes are jobs.Job and jobs.Runner, not
+         jobs.jobs.Job (DECISIONS.md D1). -->
+    <namespace-type name="jobs" visible="no">
+
+        <!-- Non-copyable, virtual run() and clone(): object-type. -->
+        <object-type name="Job">
+            <!-- The std::string converter turns None into "" (observed
+                 with 6.12.0a1); a name cannot be null in C++. -->
+            <modify-function signature="Job(std::string)">
+                <inject-code class="target" position="beginning">
+                if (%PYARG_1 == Py_None) {
+                    PyErr_SetString(PyExc_TypeError, "name must be a str, not None");
+                    return -1;
+                }
+                </inject-code>
+            </modify-function>
+            <!-- jobs.cpp: Job::clone() returns "new Job(m_name)", so the
+                 caller owns the result. Runner::addCopies() stores what a
+                 clone() override returns in m_jobs and Runner::~Runner()
+                 deletes it, so C++ owns what a Python override returns.
+                 The return type is replaced so the override result is
+                 checked here instead of turning None into a null pointer
+                 (addCopies() skips a null copy). -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return" pyi-type="jobs.Job">
+                    <replace-type modified-type="PyObject"/>
+                    <define-ownership class="target" owner="target"/>
+                    <define-ownership class="native" owner="c++"/>
+                    <conversion-rule>
+                        <target-to-native>
+                            <add-conversion>
+                            ::jobs::Job *%out = nullptr;
+                            if (%PYARG_0 == Py_None || !%CHECKTYPE[jobs::Job *](%PYARG_0)) {
+                                PyErr_SetString(PyExc_TypeError,
+                                                "clone() must return a Job");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else if (!Shiboken::Object::hasOwnership(
+                                           reinterpret_cast&lt;SbkObject *&gt;(%PYARG_0))) {
+                                PyErr_SetString(PyExc_ValueError,
+                                                "clone() must return a new Job that Python owns");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else {
+                                %out = %CONVERTTOCPP[jobs::Job *](%PYARG_0);
+                            }
+                            </add-conversion>
+                        </target-to-native>
+                        <native-to-target>
+                            %PYARG_0 = %CONVERTTOPYTHON[jobs::Job *](%0);
+                        </native-to-target>
+                    </conversion-rule>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <!-- jobs.cpp: add() pushes the pointer into m_jobs and
+                 Runner::~Runner() deletes every entry, so the Runner owns
+                 the job. runAll() calls job->run() without a null check,
+                 so None is rejected. Adding a job that already has a
+                 C++ owner (this or another Runner) would delete it twice,
+                 so that is rejected too. The message avoids the method
+                 name followed by a parenthesis on purpose. -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <no-null-pointer/>
+                    <parent index="this" action="add"/>
+                </modify-argument>
+                <inject-code class="target" position="beginning">
+                if (!Shiboken::Object::hasOwnership(
+                        reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                    PyErr_SetString(PyExc_ValueError,
+                                    "Runner.add: the job already belongs to a Runner");
+                    return nullptr;
+                }
+                </inject-code>
+            </modify-function>
+
+            <!-- runAll() takes a std::function, which has no type entry,
+                 so the generator drops it (mjb_rejected_functions.log) and
+                 this add-function replaces it. jobs.cpp: the callback is only used during the call and is
+                 invoked on a worker thread while the caller waits in
+                 join(). The GIL is released for the call so the worker
+                 thread can take it for the callback and for Python run()
+                 overrides. The first exception raised by the callback is
+                 re-raised after the call; later callbacks are skipped
+                 (DECISIONS.md D5). -->
+            <add-function signature="runAll(PyObject*@onDone@)" return-type="int">
+                <inject-code class="target" position="beginning">
+                PyObject *callable_ = %PYARG_1;
+                if (callable_ != Py_None &amp;&amp; PyCallable_Check(callable_) == 0) {
+                    PyErr_SetString(PyExc_TypeError, "onDone must be callable or None");
+                    return nullptr;
+                }
+                PyObject *errType_ = nullptr;
+                PyObject *errValue_ = nullptr;
+                PyObject *errTraceback_ = nullptr;
+                ::jobs::DoneCallback onDone_;
+                if (callable_ != Py_None) {
+                    Shiboken::PyObjectHolder holder_(callable_);
+                    onDone_ = [holder_, &amp;errType_, &amp;errValue_, &amp;errTraceback_]
+                              (const std::string &amp;name, int result) {
+                        Shiboken::GilState gilState;
+                        if (errType_ != nullptr)
+                            return;
+                        Shiboken::AutoDecRef pyName(%CONVERTTOPYTHON[std::string](name));
+                        Shiboken::AutoDecRef pyValue(%CONVERTTOPYTHON[int](result));
+                        Shiboken::AutoDecRef ret(
+                            PyObject_CallFunctionObjArgs(holder_.object(), pyName.object(),
+                                                         pyValue.object(), nullptr));
+                        if (ret.isNull())
+                            PyErr_Fetch(&amp;errType_, &amp;errValue_, &amp;errTraceback_);
+                    };
+                }
+                int total_ = 0;
+                bool failed_ = false;
+                std::string failure_;
+                %BEGIN_ALLOW_THREADS
+                try {
+                    total_ = %CPPSELF.%FUNCTION_NAME(onDone_);
+                } catch (const std::exception &amp;e) {
+                    failed_ = true;
+                    failure_ = e.what();
+                }
+                %END_ALLOW_THREADS
+                onDone_ = {};
+                if (failed_) {
+                    Py_XDECREF(errType_);
+                    Py_XDECREF(errValue_);
+                    Py_XDECREF(errTraceback_);
+                    PyErr_SetString(PyExc_RuntimeError, failure_.c_str());
+                    return nullptr;
+                }
+                if (errType_ != nullptr) {
+                    PyErr_Restore(errType_, errValue_, errTraceback_);
+                    return nullptr;
+                }
+                %PYARG_0 = %CONVERTTOPYTHON[int](total_);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>

@@ -1,0 +1,71 @@
+<?xml version="1.0"?>
+<typesystem package="jobs">
+
+    <!-- The C++ namespace has the same name as the module. Keep it
+         invisible so the classes appear as jobs.Job / jobs.Runner
+         instead of jobs.jobs.Job. -->
+    <namespace-type name="jobs" visible="no">
+
+        <!-- Copy constructor is deleted and the class is polymorphic:
+             object-type. Python subclasses may override run() and
+             clone(). -->
+        <object-type name="Job">
+            <modify-function signature="clone()const">
+                <!-- Called from Python: the caller owns the new
+                     object. -->
+                <modify-argument index="return">
+                    <define-ownership class="target" owner="target"/>
+                </modify-argument>
+                <!-- Python override called from C++
+                     (Runner::addCopies): the Runner stores and later
+                     deletes the returned object, so C++ owns it. -->
+                <modify-argument index="return">
+                    <define-ownership class="native" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <!-- ~Runner() deletes every added job: ownership moves to
+                 C++. Guard against None (runAll() would dereference
+                 it) and against a job that is already owned by C++
+                 (it would be deleted twice). -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <define-ownership class="target" owner="c++"/>
+                </modify-argument>
+                <inject-code class="target" position="beginning">
+                    // runAll() dereferences every job: reject None.
+                    if (%PYARG_1 == Py_None) {
+                        PyErr_SetString(PyExc_TypeError,
+                                        "Runner.add: job must not be None");
+                        return {};
+                    }
+                    if (!Shiboken::Object::hasOwnership(
+                            reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                        PyErr_SetString(PyExc_ValueError,
+                                        "Job is already owned by a Runner");
+                        return {};
+                    }
+                </inject-code>
+            </modify-function>
+
+            <!-- runAll(const DoneCallback &) is rejected by shiboken:
+                 DoneCallback is a std::function, which has no type
+                 entry. Add a replacement that takes a Python callable
+                 (or None) and wraps it in a DoneCallback.
+                 runAll() runs the jobs on a worker thread and joins it.
+                 The GIL must be released while waiting, otherwise the
+                 worker deadlocks as soon as it calls Python (a run()
+                 override or the callback). -->
+            <add-function signature="runAll(PyObject*@onDone@)" return-type="int">
+                <modify-argument index="1"
+                                 pyi-type="typing.Optional[typing.Callable[[str, int], None]]"/>
+                <inject-code class="target" position="beginning"
+                             file="glue/jobs.cpp" snippet="runner-runall"/>
+            </add-function>
+        </object-type>
+
+    </namespace-type>
+
+</typesystem>

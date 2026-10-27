@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<typesystem package="jobs">
+
+    <!-- Flatten the C++ namespace: jobs::Job becomes jobs.Job. -->
+    <namespace-type name="jobs" visible="no">
+
+        <object-type name="Job">
+            <!-- clone() returns a new heap object.
+                 Called from Python: the caller (Python) owns it.
+                 Overridden in Python and called from C++
+                 (Runner::addCopies): C++ takes it over. -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return">
+                    <define-ownership class="target" owner="target"/>
+                    <define-ownership class="native" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <extra-includes>
+                <include file-name="optional" location="global"/>
+                <include file-name="gilstate.h" location="global"/>
+                <include file-name="sbkerrors.h" location="global"/>
+            </extra-includes>
+
+            <!-- Runner deletes every added Job in its destructor. -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <parent index="this" action="add"/>
+                </modify-argument>
+                <!-- Do not write the text "add(" in this snippet:
+                     shiboken then assumes the snippet makes the C++
+                     call itself and omits its own call. -->
+                <inject-code class="target" position="beginning">
+                    if (%PYARG_1 == Py_None) {
+                        PyErr_SetString(PyExc_TypeError,
+                                        "Runner.add: job must not be None");
+                        return {};
+                    }
+                    auto *sbkJob = reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1);
+                    if (!Shiboken::Object::hasOwnership(sbkJob)) {
+                        PyErr_SetString(PyExc_ValueError,
+                                        "Runner.add: job is already owned "
+                                        "by C++ (for example another Runner)");
+                        return {};
+                    }
+                </inject-code>
+            </modify-function>
+
+            <!-- shiboken rejects runAll(const DoneCallback &) since it
+                 cannot convert std::function. Provide a replacement
+                 that takes a Python callable (or None). -->
+            <add-function signature="runAll(PyObject*@onDone@)"
+                          return-type="int">
+                <inject-code class="target" position="beginning">
+                    PyObject *callable = %PYARG_1;
+                    if (callable != Py_None &amp;&amp; PyCallable_Check(callable) == 0) {
+                        PyErr_SetString(PyExc_TypeError,
+                                        "Runner.runAll: onDone must be "
+                                        "callable or None");
+                        return {};
+                    }
+                    // The library calls onDone on a worker thread.
+                    // Take the GIL per call; keep the first error and
+                    // re-raise it on the calling thread afterwards.
+                    std::optional&lt;Shiboken::Errors::Stash&gt; error;
+                    jobs::DoneCallback onDone;
+                    if (callable != Py_None) {
+                        onDone = [callable, &amp;error](const std::string &amp;name,
+                                                     int result) {
+                            Shiboken::GilState gil;
+                            if (error.has_value())
+                                return;
+                            Shiboken::AutoDecRef pyName(
+                                %CONVERTTOPYTHON[std::string](name));
+                            Shiboken::AutoDecRef pyResult(
+                                %CONVERTTOPYTHON[int](result));
+                            Shiboken::AutoDecRef ret(
+                                PyObject_CallFunctionObjArgs(callable,
+                                    pyName.object(), pyResult.object(),
+                                    nullptr));
+                            if (ret.isNull())
+                                error.emplace();
+                        };
+                    }
+                    int total = 0;
+                    Py_BEGIN_ALLOW_THREADS
+                    total = %CPPSELF.runAll(onDone);
+                    Py_END_ALLOW_THREADS
+                    if (error.has_value()) {
+                        error-&gt;restore();
+                        return {};
+                    }
+                    %PYARG_0 = %CONVERTTOPYTHON[int](total);
+                </inject-code>
+            </add-function>
+        </object-type>
+
+    </namespace-type>
+</typesystem>

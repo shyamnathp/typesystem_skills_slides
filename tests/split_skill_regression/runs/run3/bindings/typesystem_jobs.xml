@@ -1,0 +1,139 @@
+<?xml version="1.0"?>
+<typesystem package="jobs" exception-handling="auto-on">
+    <primitive-type name="std::string"/>
+
+    <!-- Hidden so Python sees jobs.Job, not jobs.jobs.Job (DECISIONS.md D1). -->
+    <namespace-type name="jobs" visible="no">
+
+        <!-- Non-copyable, virtual run() and clone(): subclassable object. -->
+        <object-type name="Job">
+            <modify-function signature="clone()const">
+                <modify-argument index="return">
+                    <!-- Python call side: jobs.cpp Job::clone() returns
+                         "new Job(m_name)", so the caller owns it. -->
+                    <define-ownership class="target" owner="target"/>
+                </modify-argument>
+                <!-- C++ calls a Python override (Runner::addCopies()).
+                     addCopies() pushes the result into m_jobs and
+                     ~Runner() deletes it, so C++ takes ownership of an
+                     accepted result only. Written by hand because the
+                     prototype (this) must be rejected, and the generated
+                     native define-ownership also releases rejected
+                     results. -->
+                <inject-code class="shell" position="override">
+                Shiboken::AutoDecRef ret_(PyObject_CallNoArgs(pyOverride.object()));
+                if (ret_.isNull()) {
+                    Shiboken::Errors::storePythonOverrideErrorOrPrint("Job", "clone");
+                    return nullptr;
+                }
+                PyObject *obj_ = ret_.object();
+                // None is a null pointer, which addCopies() skips
+                // ("if (Job *copy = ...)"). DECISIONS.md D4.
+                if (obj_ == Py_None)
+                    return nullptr;
+                if (!%CHECKTYPE[jobs::Job *](obj_)) {
+                    PyErr_SetString(PyExc_TypeError,
+                                    "Job.clone override must return a Job or None");
+                    Shiboken::Errors::storeErrorOrPrint();
+                    return nullptr;
+                }
+                ::jobs::Job *candidate_ = nullptr;
+                candidate_ = %CONVERTTOCPP[jobs::Job *](obj_);
+                // An adopted job would be deleted twice; the prototype
+                // itself would be consumed by the runner.
+                if (!Shiboken::Object::hasOwnership(reinterpret_cast&lt;SbkObject *&gt;(obj_))
+                    || candidate_ == static_cast&lt;const ::jobs::Job *&gt;(this)) {
+                    PyErr_SetString(PyExc_ValueError,
+                                    "Job.clone override must return a new Job that Python owns");
+                    Shiboken::Errors::storeErrorOrPrint();
+                    return nullptr;
+                }
+                Shiboken::Object::releaseOwnership(obj_);
+                return candidate_;
+                </inject-code>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <extra-includes>
+                <include file-name="memory" location="global"/>
+                <include file-name="sbkerrors.h" location="global"/>
+                <include file-name="pyobjectholder.h" location="global"/>
+                <include file-name="gilstate.h" location="global"/>
+            </extra-includes>
+
+            <!-- jobs.cpp: add() stores the pointer in m_jobs and ~Runner()
+                 deletes every element, so the Runner owns the job. -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <!-- runAll() and names() dereference every element. -->
+                    <no-null-pointer/>
+                    <parent index="this" action="add"/>
+                </modify-argument>
+                <!-- add() has no duplicate check: adopting the same job
+                     twice, or into two runners, deletes it twice. -->
+                <inject-code class="target" position="beginning">
+                if (!Shiboken::Object::hasOwnership(
+                        reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                    PyErr_SetString(PyExc_ValueError,
+                                    "this Job already belongs to a Runner");
+                    return nullptr;
+                }
+                </inject-code>
+            </modify-function>
+
+            <!-- std::function has no type entry; replace with a callable.
+                 runAll() only uses onDone during the call (the worker is
+                 joined before it returns), so nothing is stored. -->
+            <modify-function signature="^runAll\(.*\)$" remove="all"/>
+            <add-function signature="runAll(PyObject*@onDone@)" return-type="int">
+                <modify-argument index="1" pyi-type="Optional[collections.abc.Callable[[str, int], None]]"/>
+                <inject-code class="target" position="beginning">
+                std::function&lt;void(const std::string &amp;, int)&gt; onDone_;
+                // First exception raised by onDone; re-raised after join.
+                std::unique_ptr&lt;Shiboken::Errors::Stash&gt; error_;
+                if (%PYARG_1 != Py_None) {
+                    if (!PyCallable_Check(%PYARG_1)) {
+                        PyErr_SetString(PyExc_TypeError, "onDone must be callable or None");
+                        return nullptr;
+                    }
+                    Shiboken::PyObjectHolder holder_(%PYARG_1);
+                    auto *errorSlot_ = &amp;error_;
+                    // Called on the library's worker thread.
+                    onDone_ = [holder_, errorSlot_](const std::string &amp;name, int result) {
+                        Shiboken::GilState gil_;
+                        if (*errorSlot_)
+                            return;
+                        Shiboken::AutoDecRef pyName_(%CONVERTTOPYTHON[std::string](name));
+                        Shiboken::AutoDecRef pyValue_(%CONVERTTOPYTHON[int](result));
+                        Shiboken::AutoDecRef ret_(PyObject_CallFunctionObjArgs(
+                            holder_.object(), pyName_.object(), pyValue_.object(), nullptr));
+                        if (ret_.isNull())
+                            *errorSlot_ = std::make_unique&lt;Shiboken::Errors::Stash&gt;();
+                    };
+                }
+                int total_ = 0;
+                bool failed_ = false;
+                std::string what_;
+                // The worker thread calls Python (onDone and run()
+                // overrides) while this thread waits in join(), so the
+                // GIL must be released or the call deadlocks.
+                %BEGIN_ALLOW_THREADS
+                try {
+                    total_ = %CPPSELF.%FUNCTION_NAME(onDone_);
+                } catch (const std::exception &amp;e) {
+                    failed_ = true;
+                    what_ = e.what();
+                }
+                %END_ALLOW_THREADS
+                if (failed_)
+                    PyErr_SetString(PyExc_RuntimeError, what_.c_str());
+                else if (error_)
+                    error_-&gt;restore();
+                else
+                    %PYARG_0 = %CONVERTTOPYTHON[int](total_);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>

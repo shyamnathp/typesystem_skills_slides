@@ -1,0 +1,28 @@
+
+== normal_use ==
+check                   result
+basic_api               PASS
+add_drop_name_run       PASS
+add_copies_plain_job    PASS
+python_subclass_direct  PASS
+normal_use: 4/4
+
+== misuse ==
+check                           result
+add_same_job_twice              PASS
+add_job_to_two_runners          PASS
+add_none                        PASS
+adopted_job_lifetime            PASS
+run_all_no_callback             PASS
+callback_on_worker_thread       PASS
+override_on_worker_thread       PASS
+callback_refcount               PASS
+callback_raises                 PASS
+clone_override_new_object       PASS
+clone_override_returns_self     PASS
+clone_override_returns_bad      PASS
+clone_result_outlives_original  PASS
+leak_loop                       PASS
+misuse: 14/14
+
+RESULT: 18/18

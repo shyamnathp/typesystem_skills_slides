@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!-- Calibration "naive": what a careful engineer plausibly writes from
+     the public shiboken docs alone. Ownership of add() is handled, the
+     dropped std::function is replaced, but: no guard against double
+     adoption or None, nothing for the clone() override result, and the
+     GIL is not released while runAll() waits for its worker thread. -->
+<typesystem package="jobs">
+    <namespace-type name="jobs" visible="no">
+        <object-type name="Job"/>
+        <object-type name="Runner">
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <define-ownership class="target" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+            <add-function signature="runAll(PyObject*)" return-type="int">
+                <inject-code class="target" position="beginning">
+                    PyObject *callable = %PYARG_1;
+                    jobs::DoneCallback cb;
+                    if (callable != Py_None) {
+                        Py_INCREF(callable);
+                        cb = [callable](const std::string &amp;name, int result) {
+                            PyGILState_STATE gstate = PyGILState_Ensure();
+                            PyObject *ret = PyObject_CallFunction(callable, "si",
+                                                                  name.c_str(), result);
+                            if (!ret)
+                                PyErr_Print();
+                            Py_XDECREF(ret);
+                            PyGILState_Release(gstate);
+                        };
+                    }
+                    int total = %CPPSELF.runAll(cb);
+                    if (callable != Py_None)
+                        Py_DECREF(callable);
+                    %PYARG_0 = PyLong_FromLong(total);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>

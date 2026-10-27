@@ -1,0 +1,210 @@
+<?xml version="1.0"?>
+<!-- See DECISIONS.md for the evidence behind each rule. -->
+<typesystem package="jobs" exception-handling="auto-on">
+    <!-- D1: the C++ namespace is hidden, Python sees jobs.Job and
+         jobs.Runner. -->
+    <namespace-type name="jobs" visible="no">
+
+        <object-type name="Job">
+            <!-- The Job whose clone override is running on this thread.
+                 The override conversion has no "this", so a Python
+                 override that returns self is detected through it. -->
+            <inject-code class="native" position="beginning">
+            static thread_local const jobs::Job *jobsCloneSourceJob = nullptr;
+
+            class JobsCloneSourceScope
+            {
+            public:
+                explicit JobsCloneSourceScope(const jobs::Job *job)
+                    : m_previous(jobsCloneSourceJob)
+                {
+                    jobsCloneSourceJob = job;
+                }
+                ~JobsCloneSourceScope() { jobsCloneSourceJob = m_previous; }
+                JobsCloneSourceScope(const JobsCloneSourceScope &amp;) = delete;
+                JobsCloneSourceScope &amp;operator=(const JobsCloneSourceScope &amp;) = delete;
+
+            private:
+                const jobs::Job *m_previous;
+            };
+            </inject-code>
+            <!-- D3: jobs.cpp Job::clone returns "new Job(m_name)", so a
+                 Python caller owns the result. Runner::addCopies pushes
+                 what clone returns into m_jobs and ~Runner deletes it,
+                 so C++ owns what a Python override returns.
+                 addCopies checks the result for null, so None is
+                 accepted as "no copy". -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return" pyi-type="Optional[jobs.Job]">
+                    <replace-type modified-type="PyObject"/>
+                    <define-ownership class="target" owner="target"/>
+                    <define-ownership class="native" owner="c++"/>
+                    <conversion-rule>
+                        <target-to-native>
+                            <add-conversion>
+                            ::jobs::Job *%out = nullptr;
+                            if (%PYARG_0 == Py_None) {
+                                // addCopies skips a null copy.
+                            } else if (!%CHECKTYPE[jobs::Job *](%PYARG_0)) {
+                                PyErr_SetString(PyExc_TypeError,
+                                                "Job.clone must return a Job or None");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else {
+                                ::jobs::Job *candidate = nullptr;
+                                candidate = %CONVERTTOCPP[jobs::Job *](%PYARG_0);
+                                // A Python-owned self passes the ownership
+                                // check, but addCopies would then store the
+                                // prototype that the caller still holds.
+                                if (candidate == jobsCloneSourceJob) {
+                                    PyErr_SetString(PyExc_ValueError,
+                                                    "Job.clone must return a new Job, not self");
+                                    Shiboken::Errors::storeErrorOrPrint();
+                                    // Return here: the generated code after
+                                    // this rule releases Python's ownership
+                                    // of the result, which would leave the
+                                    // prototype unowned and leaked.
+                                    return nullptr;
+                                } else if (!Shiboken::Object::hasOwnership(
+                                               reinterpret_cast&lt;SbkObject *&gt;(%PYARG_0))) {
+                                    PyErr_SetString(PyExc_ValueError,
+                                                    "Job.clone must return a new Job that Python owns");
+                                    Shiboken::Errors::storeErrorOrPrint();
+                                } else {
+                                    %out = candidate;
+                                }
+                            }
+                            </add-conversion>
+                        </target-to-native>
+                        <native-to-target>
+                            %PYARG_0 = %CONVERTTOPYTHON[jobs::Job *](%0);
+                        </native-to-target>
+                    </conversion-rule>
+                </modify-argument>
+                <inject-code class="shell" position="declaration">
+                JobsCloneSourceScope jobsCloneScope(this);
+                </inject-code>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <!-- D5: runAll iterates m_jobs while it calls the callback
+                 and Python run() overrides. add and addCopies push to
+                 m_jobs, which can reallocate the vector under that
+                 loop. This set records the Python objects of runners
+                 that are inside runAll. It is only touched with the
+                 GIL held. -->
+            <inject-code class="native" position="beginning">
+            #include &lt;unordered_set&gt;
+            static std::unordered_multiset&lt;const PyObject *&gt; &amp;jobsBusyRunners()
+            {
+                static std::unordered_multiset&lt;const PyObject *&gt; result;
+                return result;
+            }
+
+            static bool jobsCheckNotBusy(const PyObject *runner)
+            {
+                if (jobsBusyRunners().count(runner) == 0)
+                    return true;
+                PyErr_SetString(PyExc_RuntimeError,
+                                "cannot add jobs to a Runner while it runs them");
+                return false;
+            }
+            </inject-code>
+
+            <!-- D2: jobs.cpp Runner::add stores the pointer in m_jobs
+                 and ~Runner deletes it, so the Runner owns the Job. A
+                 null Job would be dereferenced by runAll and names. -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <no-null-pointer/>
+                    <parent index="this" action="add"/>
+                </modify-argument>
+                <!-- ~Runner deletes each stored pointer once, so a Job
+                     that a Runner already owns must not be stored
+                     again. -->
+                <inject-code class="target" position="beginning">
+                if (!jobsCheckNotBusy(%PYSELF))
+                    return nullptr;
+                if (!Shiboken::Object::hasOwnership(
+                        reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                    PyErr_SetString(PyExc_ValueError,
+                                    "the Job already belongs to a Runner");
+                    return nullptr;
+                }
+                </inject-code>
+            </modify-function>
+
+            <modify-function signature="addCopies(const jobs::Job&amp;,int)">
+                <inject-code class="target" position="beginning">
+                if (!jobsCheckNotBusy(%PYSELF))
+                    return nullptr;
+                </inject-code>
+            </modify-function>
+
+            <!-- D4: runAll takes a std::function, which has no type
+                 entry. It runs the jobs and the callback on a worker
+                 thread and joins it, so the GIL is released for the
+                 call and taken again inside the callback. Python run()
+                 overrides take the GIL in the generated override. -->
+            <add-function signature="runAll(PyObject*@onDone@)" return-type="int">
+                <modify-argument index="1"
+                                 pyi-type="Union[collections.abc.Callable[[str, int], typing.Any], None]"/>
+                <inject-code class="target" position="beginning">
+                if (%PYARG_1 != Py_None &amp;&amp; PyCallable_Check(%PYARG_1) == 0) {
+                    PyErr_SetString(PyExc_TypeError, "onDone must be callable or None");
+                    return nullptr;
+                }
+                // D6: the first exception raised by onDone is kept, later
+                // calls are skipped and the exception is raised again
+                // when all jobs have run.
+                PyObject *errType = nullptr;
+                PyObject *errValue = nullptr;
+                PyObject *errTraceback = nullptr;
+                jobs::DoneCallback callback;
+                if (%PYARG_1 != Py_None) {
+                    Shiboken::PyObjectHolder holder(%PYARG_1);
+                    callback = [holder, &amp;errType, &amp;errValue, &amp;errTraceback]
+                               (const std::string &amp;name, int result) {
+                        Shiboken::GilState gil;
+                        if (errType != nullptr)
+                            return;
+                        Shiboken::AutoDecRef pyName(%CONVERTTOPYTHON[std::string](name));
+                        Shiboken::AutoDecRef pyResult(%CONVERTTOPYTHON[int](result));
+                        Shiboken::AutoDecRef ret(
+                            PyObject_CallFunctionObjArgs(holder.object(), pyName.object(),
+                                                         pyResult.object(), nullptr));
+                        if (ret.isNull())
+                            PyErr_Fetch(&amp;errType, &amp;errValue, &amp;errTraceback);
+                    };
+                }
+                jobsBusyRunners().insert(%PYSELF);
+                int total = 0;
+                const char *cppError = nullptr;
+                std::string cppErrorText;
+                %BEGIN_ALLOW_THREADS
+                try {
+                    total = %CPPSELF.%FUNCTION_NAME(callback);
+                } catch (const std::exception &amp;e) {
+                    cppError = "C++ exception";
+                    cppErrorText = e.what();
+                } catch (...) {
+                    cppError = "unknown C++ exception";
+                }
+                %END_ALLOW_THREADS
+                jobsBusyRunners().erase(jobsBusyRunners().find(%PYSELF));
+                callback = nullptr;
+                if (errType != nullptr) {
+                    PyErr_Restore(errType, errValue, errTraceback);
+                    return nullptr;
+                }
+                if (cppError != nullptr) {
+                    PyErr_Format(PyExc_RuntimeError, "%s: %s", cppError, cppErrorText.c_str());
+                    return nullptr;
+                }
+                %PYARG_0 = %CONVERTTOPYTHON[int](total);
+                </inject-code>
+            </add-function>
+        </object-type>
+
+    </namespace-type>
+</typesystem>

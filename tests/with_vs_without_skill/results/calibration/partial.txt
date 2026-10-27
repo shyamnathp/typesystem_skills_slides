@@ -1,0 +1,28 @@
+
+== normal_use ==
+check                   result
+basic_api               PASS
+add_drop_name_run       PASS
+add_copies_plain_job    PASS
+python_subclass_direct  PASS
+normal_use: 4/4
+
+== misuse ==
+check                           result
+add_same_job_twice              CRASH(SIGSEGV) x3
+add_job_to_two_runners          CRASH(SIGSEGV) x3
+add_none                        CRASH(SIGSEGV) x3
+adopted_job_lifetime            PASS
+run_all_no_callback             PASS
+callback_on_worker_thread       PASS
+override_on_worker_thread       PASS
+callback_refcount               FAIL(AssertionError: (2, 402)) x3
+callback_raises                 PASS
+clone_override_new_object       CRASH(SIGSEGV) x3
+clone_override_returns_self     CRASH(SIGSEGV) x3
+clone_override_returns_bad      PASS
+clone_result_outlives_original  FAIL(RuntimeError: libshiboken: Internal C++ object (jobs.Job) already dele) x3
+leak_loop                       PASS
+misuse: 7/14
+
+RESULT: 11/18

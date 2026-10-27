@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<typesystem package="jobs">
+    <primitive-type name="int"/>
+    <primitive-type name="bool"/>
+    <primitive-type name="std::string"/>
+
+    <!-- Classes appear as jobs.Job / jobs.Runner, not jobs.jobs.Job. -->
+    <namespace-type name="jobs" visible="no">
+
+        <object-type name="Job">
+            <!-- From Python: the caller owns the new Job.
+                 From C++ (Runner::addCopies() calling a Python
+                 override): the returned object is owned by C++. -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return">
+                    <define-ownership class="target" owner="target"/>
+                    <define-ownership class="native" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <!-- Runner deletes its jobs in ~Runner(). -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <define-ownership class="target" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+
+            <!-- runAll(const DoneCallback &) is dropped by shiboken
+                 (no type entry for std::function). This replacement
+                 takes a Python callable. Jobs run on a worker thread,
+                 so the GIL is released (see glue/jobs.cpp). -->
+            <add-function signature="runAll(PyObject*@on_done@)"
+                          return-type="int">
+                <inject-code class="target" position="beginning"
+                             file="glue/jobs.cpp" snippet="runner-runall"/>
+            </add-function>
+        </object-type>
+
+    </namespace-type>
+</typesystem>

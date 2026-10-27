@@ -1,0 +1,198 @@
+<?xml version="1.0"?>
+<!--
+    Typesystem for the "jobs" Python module.
+    Every decision below is explained in DECISIONS.md, with the source
+    evidence from library/src/jobs.cpp.
+-->
+<typesystem package="jobs">
+
+    <!-- The C++ namespace has the same name as the module. Hiding it gives
+         jobs.Job instead of jobs.jobs.Job. -->
+    <namespace-type name="jobs" visible="no">
+
+        <object-type name="Job">
+            <extra-includes>
+                <include file-name="jobs_binding_support.h" location="local"/>
+            </extra-includes>
+            <!-- A Python override of run() is only called by
+                 Runner::runAll(), on its worker thread. There, shiboken
+                 can only print an error and use 0. This snippet replaces
+                 the generated override body (it returns): it checks the
+                 result and keeps any error for the runAll() binding. -->
+            <modify-function signature="run()">
+                <inject-code class="native" position="beginning">
+                Shiboken::AutoDecRef pyRunResult(PyObject_CallNoArgs(%PYTHON_METHOD_OVERRIDE));
+                int runResult = 0;
+                if (pyRunResult.isNull()) {
+                    JobsBinding::storeOverrideError();
+                } else if (PyLong_Check(pyRunResult.object()) == 0) {
+                    PyErr_SetString(PyExc_TypeError, "Job.run must return an int");
+                    JobsBinding::storeOverrideError();
+                } else {
+                    const long value = PyLong_AsLong(pyRunResult.object());
+                    if (value == -1 &amp;&amp; PyErr_Occurred() != nullptr) {
+                        JobsBinding::storeOverrideError();
+                    } else if (long(int(value)) != value) {
+                        PyErr_SetString(PyExc_OverflowError,
+                                        "Job.run result does not fit in a C int");
+                        JobsBinding::storeOverrideError();
+                    } else {
+                        runResult = int(value);
+                    }
+                }
+                return runResult;
+                </inject-code>
+            </modify-function>
+
+            <!-- Evidence: Job::clone() returns "new Job(m_name)" (caller owns).
+                 Runner::addCopies() stores the result in m_jobs and
+                 Runner::~Runner() deletes it, so C++ owns what a Python
+                 override returns. addCopies() skips a null result. -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return" pyi-type="jobs.Job">
+                    <replace-type modified-type="PyObject"/>
+                    <define-ownership class="target" owner="target"/>
+                    <define-ownership class="native" owner="c++"/>
+                    <conversion-rule>
+                        <target-to-native>
+                            <add-conversion>
+                            ::jobs::Job *%out = nullptr;
+                            if (%PYARG_0 == Py_None || !%CHECKTYPE[jobs::Job *](%PYARG_0)) {
+                                PyErr_SetString(PyExc_TypeError, "Job.clone must return a Job");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else if (!Shiboken::Object::hasOwnership(
+                                           reinterpret_cast&lt;SbkObject *&gt;(%PYARG_0))) {
+                                PyErr_SetString(PyExc_ValueError,
+                                                "Job.clone must return a new Job that Python owns");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else {
+                                %out = %CONVERTTOCPP[jobs::Job *](%PYARG_0);
+                            }
+                            </add-conversion>
+                        </target-to-native>
+                        <native-to-target>
+                        %PYARG_0 = %CONVERTTOPYTHON[jobs::Job *](%0);
+                        </native-to-target>
+                    </conversion-rule>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+
+        <object-type name="Runner">
+            <extra-includes>
+                <include file-name="memory" location="global"/>
+                <include file-name="unordered_map" location="global"/>
+                <include file-name="jobs_binding_support.h" location="local"/>
+            </extra-includes>
+            <!-- Runners whose runAll() is in progress, with nesting depth.
+                 Only read or written while holding the GIL. Used to refuse
+                 changes to m_jobs while the worker thread iterates it. -->
+            <inject-code class="native" position="beginning">
+            static std::unordered_map&lt;const ::jobs::Runner *, int&gt; &amp;jobsRunningRunners()
+            {
+                static std::unordered_map&lt;const ::jobs::Runner *, int&gt; running;
+                return running;
+            }
+            static bool jobsRefuseWhileRunning(const ::jobs::Runner *runner)
+            {
+                if (jobsRunningRunners().count(runner) == 0)
+                    return false;
+                PyErr_SetString(PyExc_RuntimeError,
+                                "cannot change a Runner while its jobs are running");
+                return true;
+            }
+            </inject-code>
+
+            <!-- Evidence: Runner::add() pushes the pointer into m_jobs and
+                 Runner::~Runner() deletes it. runAll() dereferences every
+                 entry, so null is not accepted. -->
+            <modify-function signature="add(jobs::Job*)" exception-handling="auto-on">
+                <modify-argument index="1">
+                    <no-null-pointer/>
+                    <parent index="this" action="add"/>
+                </modify-argument>
+                <inject-code class="target" position="beginning">
+                if (jobsRefuseWhileRunning(%CPPSELF)) {
+                    return nullptr;
+                }
+                // The Runner deletes every stored pointer once. A Job that
+                // Python no longer owns already belongs to a Runner.
+                if (!Shiboken::Object::hasOwnership(reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                    PyErr_SetString(PyExc_ValueError,
+                                    "this Job already belongs to a Runner");
+                    return nullptr;
+                }
+                </inject-code>
+            </modify-function>
+
+            <modify-function signature="addCopies(const jobs::Job&amp;,int)" exception-handling="auto-on">
+                <inject-code class="target" position="beginning">
+                if (jobsRefuseWhileRunning(%CPPSELF)) {
+                    return nullptr;
+                }
+                </inject-code>
+            </modify-function>
+
+            <!-- std::function has no type entry: replace runAll() with a
+                 version that takes a Python callable or None. runAll() runs
+                 the jobs and the callback on a worker thread and joins it,
+                 so the GIL must be released around the call. -->
+            <modify-function signature="^runAll\(.*\)$" remove="all"/>
+            <add-function signature="runAll(PyObject*@onDone@)" return-type="int">
+                <modify-argument index="1"
+                    pyi-type="typing.Optional[collections.abc.Callable[[str, int], None]]"/>
+                <inject-code class="target" position="beginning">
+                if (%PYARG_1 != Py_None &amp;&amp; PyCallable_Check(%PYARG_1) == 0) {
+                    PyErr_SetString(PyExc_TypeError, "onDone must be a callable or None");
+                    return nullptr;
+                }
+                // The first error, from onDone or from a Job.run() override,
+                // is raised when the call returns. After it, onDone is no
+                // longer called. The C++ loop cannot be stopped, so the
+                // remaining jobs still run. Later errors are reported as
+                // unraisable.
+                const bool hasPyCallback = %PYARG_1 != Py_None;
+                Shiboken::PyObjectHolder pyCallback(%PYARG_1);
+                JobsBinding::ErrorPtr firstError;
+                // Always installed, even without onDone: it runs on the
+                // worker thread after every job and collects the error a
+                // run() override of that job left for this thread.
+                ::jobs::DoneCallback doneCallback =
+                    [hasPyCallback, pyCallback, &amp;firstError](const std::string &amp;name,
+                                                              int result) {
+                    Shiboken::GilState gil;
+                    if (JobsBinding::ErrorPtr runError = JobsBinding::takeOverrideError()) {
+                        if (firstError) {
+                            runError-&gt;restore();
+                            PyErr_WriteUnraisable(nullptr);
+                        } else {
+                            firstError = std::move(runError);
+                        }
+                    }
+                    if (firstError || !hasPyCallback)
+                        return;
+                    Shiboken::AutoDecRef pyName(%CONVERTTOPYTHON[std::string](name));
+                    Shiboken::AutoDecRef pyValue(%CONVERTTOPYTHON[int](result));
+                    Shiboken::AutoDecRef ret(PyObject_CallFunctionObjArgs(
+                        pyCallback.object(), pyName.object(), pyValue.object(), nullptr));
+                    if (ret.isNull())
+                        firstError = std::make_unique&lt;Shiboken::Errors::Stash&gt;();
+                };
+                ++jobsRunningRunners()[%CPPSELF];
+                int total = 0;
+                %BEGIN_ALLOW_THREADS
+                total = %CPPSELF.%FUNCTION_NAME(doneCallback);
+                %END_ALLOW_THREADS
+                if (--jobsRunningRunners()[%CPPSELF] == 0)
+                    jobsRunningRunners().erase(%CPPSELF);
+                doneCallback = {};
+                if (firstError) {
+                    firstError-&gt;restore();
+                    return nullptr;
+                }
+                %PYARG_0 = %CONVERTTOPYTHON[int](total);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>

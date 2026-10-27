@@ -1,0 +1,40 @@
+<?xml version="1.0"?>
+<!-- Calibration "partial": the naive binding plus GIL release around
+     runAll(), but the callable reference is never released. Used only
+     to show that callback_refcount detects a leak on its own and that
+     the threading checks pass once the GIL is released. -->
+<typesystem package="jobs">
+    <namespace-type name="jobs" visible="no">
+        <object-type name="Job"/>
+        <object-type name="Runner">
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <define-ownership class="target" owner="c++"/>
+                </modify-argument>
+            </modify-function>
+            <add-function signature="runAll(PyObject*)" return-type="int">
+                <inject-code class="target" position="beginning">
+                    PyObject *callable = %PYARG_1;
+                    jobs::DoneCallback cb;
+                    if (callable != Py_None) {
+                        Py_INCREF(callable);
+                        cb = [callable](const std::string &amp;name, int result) {
+                            PyGILState_STATE gstate = PyGILState_Ensure();
+                            PyObject *ret = PyObject_CallFunction(callable, "si",
+                                                                  name.c_str(), result);
+                            if (!ret)
+                                PyErr_Print();
+                            Py_XDECREF(ret);
+                            PyGILState_Release(gstate);
+                        };
+                    }
+                    int total = 0;
+                    Py_BEGIN_ALLOW_THREADS
+                    total = %CPPSELF.runAll(cb);
+                    Py_END_ALLOW_THREADS
+                    %PYARG_0 = PyLong_FromLong(total);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>

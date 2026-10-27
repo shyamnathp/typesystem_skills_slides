@@ -1,0 +1,29 @@
+-- The CXX compiler identification is AppleClang 21.0.0.21000334
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+CMake Error at CMakeLists.txt:14 (find_package):
+  By not providing "FindShiboken6Tools.cmake" in CMAKE_MODULE_PATH this
+  project has asked CMake to find a package configuration file provided by
+  "Shiboken6Tools", but CMake did not find one.
+
+  Could not find a package configuration file provided by "Shiboken6Tools"
+  with any of the following names:
+
+    Shiboken6Tools.cps
+    shiboken6tools.cps
+    Shiboken6ToolsConfig.cmake
+    shiboken6tools-config.cmake
+
+  Add the installation prefix of "Shiboken6Tools" to CMAKE_PREFIX_PATH or set
+  "Shiboken6Tools_DIR" to a directory containing one of the above files.  If
+  "Shiboken6Tools" provides a separate development package or SDK, be sure it
+  has been installed.
+
+
+-- Configuring incomplete, errors occurred!

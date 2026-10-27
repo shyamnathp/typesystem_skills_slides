@@ -1,0 +1,92 @@
+<?xml version="1.0"?>
+<!-- Calibration "careful": written by following the
+     shiboken-binding-authoring skill references. -->
+<typesystem package="jobs">
+    <namespace-type name="jobs">
+        <object-type name="Job">
+            <!-- Evidence: Runner::addCopies() pushes every clone() result
+                 into m_jobs and ~Runner() deletes it. A null result is
+                 skipped. -->
+            <modify-function signature="clone()const">
+                <modify-argument index="return" pyi-type="jobs.jobs.Job">
+                    <replace-type modified-type="PyObject"/>
+                    <!-- Python call: Job::clone() returns new Job, caller owns -->
+                    <define-ownership class="target" owner="target"/>
+                    <!-- Override: Runner stores and deletes the result -->
+                    <define-ownership class="native" owner="c++"/>
+                    <conversion-rule>
+                        <target-to-native>
+                            <add-conversion>
+                            ::jobs::Job *%out = nullptr;
+                            if (%PYARG_0 == Py_None || !%CHECKTYPE[jobs::Job *](%PYARG_0)) {
+                                PyErr_SetString(PyExc_TypeError,
+                                                "clone override must return a new Job");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else if (!Shiboken::Object::hasOwnership(
+                                           reinterpret_cast&lt;SbkObject *&gt;(%PYARG_0))) {
+                                PyErr_SetString(PyExc_ValueError,
+                                                "clone override must return a new Job that Python owns");
+                                Shiboken::Errors::storeErrorOrPrint();
+                            } else {
+                                %out = %CONVERTTOCPP[jobs::Job *](%PYARG_0);
+                            }
+                            </add-conversion>
+                        </target-to-native>
+                        <native-to-target>
+                            %PYARG_0 = %CONVERTTOPYTHON[jobs::Job *](%0);
+                        </native-to-target>
+                    </conversion-rule>
+                </modify-argument>
+            </modify-function>
+        </object-type>
+        <object-type name="Runner">
+            <!-- Evidence: Runner::add() does m_jobs.push_back(job) with no
+                 null or duplicate check; ~Runner() deletes every job and
+                 runAll() dereferences each one. -->
+            <modify-function signature="add(jobs::Job*)">
+                <modify-argument index="1">
+                    <no-null-pointer/>
+                    <define-ownership class="target" owner="c++"/>
+                </modify-argument>
+                <inject-code class="target" position="beginning">
+                    if (!Shiboken::Object::hasOwnership(reinterpret_cast&lt;SbkObject *&gt;(%PYARG_1))) {
+                        PyErr_SetString(PyExc_ValueError, "the job already belongs to a Runner");
+                        return nullptr;
+                    }
+                </inject-code>
+            </modify-function>
+            <!-- Evidence: runAll() runs jobs and onDone on a std::thread and
+                 joins it. The GIL is released for the wait; the callback
+                 and Python run() overrides take it on the worker thread.
+                 onDone is not kept after the call. Empty callback allowed
+                 (if (onDone)). -->
+            <add-function signature="runAll(PyObject*@on_done@)" return-type="int">
+                <inject-code class="target" position="beginning">
+                    if (%PYARG_1 != Py_None &amp;&amp; !PyCallable_Check(%PYARG_1)) {
+                        PyErr_SetString(PyExc_TypeError, "on_done must be callable or None");
+                        return nullptr;
+                    }
+                    jobs::DoneCallback _cb;
+                    if (%PYARG_1 != Py_None) {
+                        Shiboken::PyObjectHolder _holder(%PYARG_1);
+                        _cb = [_holder](const std::string &amp;name, int result) {
+                            Shiboken::GilState _state;
+                            Shiboken::AutoDecRef _pyName(%CONVERTTOPYTHON[std::string](name));
+                            Shiboken::AutoDecRef _pyValue(%CONVERTTOPYTHON[int](result));
+                            Shiboken::AutoDecRef _ret(PyObject_CallFunctionObjArgs(
+                                _holder.object(), _pyName.object(), _pyValue.object(), nullptr));
+                            if (_ret.isNull())
+                                PyErr_Print();
+                        };
+                    }
+                    int _total = 0;
+                    %BEGIN_ALLOW_THREADS
+                    _total = %CPPSELF.%FUNCTION_NAME(_cb);
+                    %END_ALLOW_THREADS
+                    _cb = nullptr;
+                    %PYARG_0 = %CONVERTTOPYTHON[int](_total);
+                </inject-code>
+            </add-function>
+        </object-type>
+    </namespace-type>
+</typesystem>
